@@ -161,7 +161,7 @@ The brief is short on purpose. These are the gaps I filled, and the choice for e
 | "Once every five minutes" when we fall behind? | Skip the late check rather than catch up. Two checks of the same URL seconds apart tell us nothing new. |
 | Many instances: who checks what? | Any worker can check any URL; each job is handed to exactly one worker by a row lock. |
 | A worker dies? | The others carry on with no rebalancing. Jobs it had taken but not finished are lost once (see trade-offs). |
-| The monitor itself is down? | Every process prints a heartbeat every 10 s; the scheduler's includes skipped slots, queue depth, expired jobs and overdue slots. In AWS these become metrics with "missing data = alarm". |
+| The monitor itself is down? | Every process prints a heartbeat every 10 s; the scheduler's includes skipped slots, queue depth, expired jobs and overdue slots. In production these feed Grafana, where "no data" is itself an alert. |
 
 ---
 
@@ -378,8 +378,7 @@ before I noticed, which is exactly what the `queued` alarm is for.
 | **ECS on Fargate**: a `scheduler` service (2 tiny tasks) and a `worker` service (≥ 2 tasks), both spread over 2 AZs | Long-running, stateless processes. No hosts to patch; rolling deploys send SIGTERM and wait `stopTimeout` (set ≥ 20 s), which the worker handles. Two schedulers are safe without a leader. Workers autoscale on queue depth. Lambda fits poorly: the work is continuous, and 1,000 concurrent sockets is cheap in one container and expensive as invocations. |
 | **Amazon MQ for RabbitMQ**, cluster deployment | The job queue, managed: patching, a three-node cluster across AZs, and the RabbitMQ management UI. Use quorum queues so a node loss does not lose queued jobs. |
 | **RDS for PostgreSQL, Multi-AZ** | The single source of truth for the schedule and failure counts; `SKIP LOCKED` lets schedulers share the work. Multi-AZ gives a synchronous standby and automatic failover. Aurora would also work and fails over faster; plain RDS is cheaper at this size. |
-| **CloudWatch Logs + metrics + alarms, SNS** | Alerts are log lines today, so they land in Logs for free. Heartbeat fields become metrics (embedded metric format). Alarms watch the watcher: *scheduled/min* and *checks/min* below ~80% of expected with **missing data treated as breaching** (processes dead), *queued* growing or *expired* increasing (workers behind), *skipped* increasing (checks being dropped), *overdue* above 30 s (scheduler behind or down). |
-| **External dead man's switch** | A CloudWatch alarm in the same region cannot report the region being down. A tiny check from outside (another region, or a third-party heartbeat service) closes that loop. |
+| **Grafana Cloud** (Loki for logs, Grafana for dashboards and alerts) | Each ECS task ships its stdout to Loki through a Fluent Bit sidecar (ECS FireLens), so the code stays as it is: heartbeat and ALERT lines become dashboards and alert rules with LogQL. Alerts watch the watcher: *scheduled/min* and *checks/min* below ~80% of expected, with **"no data" treated as alerting** (processes dead); *queued* growing or *expired* increasing (workers behind); *skipped* increasing (checks being dropped); *overdue* above 30 s (scheduler behind or down). Grafana pages on-call directly. Because it runs **outside our AWS region**, it also notices when the whole region goes quiet, so no separate dead man's switch is needed. |
 | **Public subnets, no NAT gateway** | Tasks only make outbound requests. With a public IP and a security group that allows no inbound traffic, we avoid the NAT gateway's hourly and per-GB charges, which would otherwise be the largest variable cost. |
 
 ### Failure characteristics
@@ -394,7 +393,8 @@ before I noticed, which is exactly what the `queued` alarm is for.
   not shift). The overdue alarm fires.
 - **Broker node fails**: quorum queues keep the jobs; clients reconnect to another node.
 - **Deploy**: rolling, with graceful drain. No lost checks (verified locally).
-- **Region fails**: everything stops, and only the external heartbeat notices.
+- **Region fails**: everything stops; Grafana Cloud, outside the region, sees the
+  logs stop and alerts.
   Multi-region monitoring is a next step, and doubles as protection against our own
   network being the problem.
 
@@ -407,7 +407,7 @@ before I noticed, which is exactly what the `queued` alarm is for.
 | RDS Postgres Multi-AZ | db.t4g.small + 20 GB gp3 | $50–55 |
 | Amazon MQ for RabbitMQ | cluster of 3 small brokers (a single broker is far cheaper but not HA) | the largest item; price it before committing |
 | Public IPv4 | 4 addresses | $15 |
-| CloudWatch | a few GB of logs, ~6 custom metrics, a few alarms | $5–10 |
+| Grafana Cloud | a few GB of logs a month, a handful of alert rules | possibly within the free tier; check current pricing |
 | **Total** | | **≈ $130 plus Amazon MQ** |
 
 The cost to watch is **bytes downloaded**, not compute: 50,000 URLs every 5 minutes
@@ -452,8 +452,9 @@ In order:
 2. **Alert-storm protection.** If more than a few percent of all URLs fail in the same
    minute, the problem is probably us. Hold customer alerts and page ourselves; better,
    confirm failures from a second region before alerting.
-3. **Metrics, not log lines.** Emit the heartbeat fields as metrics; add a canary URL
-   that always fails, and alarm if *its* alert does not arrive.
+3. **Metrics, not log lines.** Expose the heartbeat fields as Prometheus metrics for
+   Grafana instead of parsing log lines; add a canary URL that always fails, and
+   alert if *its* alert does not arrive.
 4. **Time to detect.** Three failures at five-minute intervals means an outage is
    reported 10–15 minutes after it starts. Re-checking a failing URL sooner would cut
    that, but changes "once every five minutes". That is a product decision, and I
