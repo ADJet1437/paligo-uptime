@@ -259,8 +259,8 @@ next_due = start + crc32(url) mod 300 s        fixed offset, spreads 50k checks 
 | Worker stalls for minutes, then resumes | Results older than one already recorded are rejected (`last_due`); unstarted jobs stay unacked and are redelivered if the connection drops. | No |
 | Scheduler crashes | Workers drain the jobs already queued, then go idle. `overdue` grows and the scheduler's heartbeat stops: both are alarms. On restart, slots more than 60 s late are skipped (`skipped`), and the timetable continues where it was (it does not shift). Running two schedulers removes the gap. | No |
 | Postgres unavailable | The scheduler stops publishing; workers check what is queued but cannot record results. Everything retries every second. Consistency over availability: no process acts on a schedule it cannot see. Heartbeats show it. | No |
-| RabbitMQ unavailable | Publishing fails, so the scheduler's transactions roll back and slots stay due; the scheduler reconnects by itself. Workers exit and are restarted by the orchestrator (ECS, or Compose's restart policy). When the broker returns, slots more than 60 s late are skipped and the schedule resumes on time. | No |
-| Everything paused (host sleep, VM freeze) | On resume, slots more than 60 s late are skipped and counted; the rest run on time. No burst of late checks. | Yes: an accidental 5-minute laptop sleep (before the fix) and a deliberate `docker compose pause` |
+| RabbitMQ unavailable | Publishing fails, so the scheduler's transactions roll back and slots stay due; the scheduler reconnects by itself. Workers exit and are restarted by the orchestrator (ECS, or Compose's restart policy). When the broker returns, slots more than 60 s late are skipped and the schedule resumes on time. | Yes: connections lost during an 80 s freeze; workers restarted within 1 s |
+| Everything paused (host sleep, VM freeze) | On resume, slots more than 60 s late are skipped and counted; the rest run on time. No burst of late checks. | Yes: an accidental 5-minute laptop sleep (before the fix) and an 80 s `docker compose pause` (after it) |
 | All targets fail at once (our own network) | Every URL alerts at its third failure: an alert storm. Not handled, see next steps. | No |
 
 ---
@@ -331,8 +331,16 @@ copy of the mock to find which requests and when.
 **An unplanned test.** An earlier run was interrupted when the laptop went to sleep
 for five minutes. Everything froze; on wake, `overdue` showed 242 s, and the stale
 slots were all checked late in a burst, giving intervals as short as 6 s. That is
-how the "skip slots more than 60 s late" rule came about; a deliberate
-`docker compose pause` afterwards confirmed that late slots are now skipped instead.
+how the "skip slots more than 60 s late" rule came about.
+
+**A deliberate freeze, after the fix.** `docker compose pause` for 80 s, longer than
+the 60 s limit. On resume the scheduler skipped 3,434 slots that were more than 60 s
+late and was back to `overdue` = 1.0 s within one heartbeat; no burst of late checks.
+The freeze also broke every worker's RabbitMQ connection (its heartbeat timed out), so
+all three exited with an error, as designed, and Compose's `restart: on-failure`
+brought them back within a second. The first time I ran this the containers predated
+that restart policy: the workers stayed down and the queue grew to 15,000 jobs
+before I noticed, which is exactly what the `queued` alarm is for.
 
 ---
 
