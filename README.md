@@ -375,7 +375,7 @@ before I noticed, which is exactly what the `queued` alarm is for.
 
 ## AWS deployment
 
-![AWS deployment](docs/aws-deployment.png)
+![AWS deployment](docs/aws-deployment.svg)
 
 | Service | Why this one |
 |---|---|
