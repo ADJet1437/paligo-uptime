@@ -34,6 +34,7 @@ services:
     build:
       context: .
       target: scheduler
+    restart: on-failure   # e.g. a lost RabbitMQ connection exits non-zero
     environment:
       DATABASE_URL: postgresql://uptime:uptime@db:5432/uptime
       RABBITMQ_URL: amqp://guest:guest@rabbitmq:5672/
@@ -50,6 +51,7 @@ services:
     build:
       context: .
       target: worker
+    restart: on-failure
     environment:
       DATABASE_URL: postgresql://uptime:uptime@db:5432/uptime
       RABBITMQ_URL: amqp://guest:guest@rabbitmq:5672/
