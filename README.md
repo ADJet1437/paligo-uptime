@@ -25,7 +25,7 @@ Contents: [Quick start](#quick-start) · [Why the old system broke](#why-the-old
 
 ```sh
 mkdir -p targets && seq -f 'http://mock:8080/target/%05g' 0 49999 > targets/targets.txt
-docker compose up --build -d                  # db, mock, scheduler, worker x3
+docker compose up --build -d                  # db, rabbitmq, mock, scheduler, worker x3, loki, alloy, grafana
 docker compose logs -f scheduler worker       # heartbeats and ALERT lines
 curl -s localhost:18080/_stats
 
@@ -38,6 +38,9 @@ docker compose down
 
 Clean slate: `docker compose down` (the database and queues are not kept).
 RabbitMQ's management UI is at http://localhost:15672 (guest / guest).
+Grafana is at http://localhost:3000 (no login): the **Uptime monitor** dashboard and
+the alert rules under Alerting. Stop the scheduler (`docker compose stop scheduler`)
+and "Scheduler heartbeat missing" fires within about a minute and a half.
 Requires only Docker; the Go code is compiled inside the image.
 `INTERVAL=15 docker compose up` shortens the interval, e.g. to watch `/flap` alert, recover and alert again.
 
@@ -115,7 +118,8 @@ Jobs it has not started go back to RabbitMQ.
 | `internal/alert/` | Sends an alert to every channel; only the console channel is built |
 | `internal/uptime/` | Configuration, schema, queue declaration, logging shared by both |
 | `Dockerfile` | Builds both binaries; two small images: `--target scheduler` and `--target worker` |
-| `docker-compose.yml` | Postgres, RabbitMQ, the mock server, one scheduler, three workers |
+| `docker-compose.yml` | Postgres, RabbitMQ, the mock server, one scheduler, three workers, and Loki, Alloy and Grafana for monitoring |
+| `monitoring/` | Alloy config (ships container logs to Loki); Grafana's Loki data source, alert rules and dashboard |
 | `mock/server.py` | The provided test server (Python), unchanged |
 
 Configuration is by environment variable: `DATABASE_URL`, `RABBITMQ_URL`, `INTERVAL` (300), `TIMEOUT` (10),
@@ -161,7 +165,7 @@ The brief is short on purpose. These are the gaps I filled, and the choice for e
 | "Once every five minutes" when we fall behind? | Skip the late check rather than catch up. Two checks of the same URL seconds apart tell us nothing new. |
 | Many instances: who checks what? | Any worker can check any URL; each job is handed to exactly one worker by a row lock. |
 | A worker dies? | The others carry on with no rebalancing. Jobs it had taken but not finished are lost once (see trade-offs). |
-| The monitor itself is down? | Every process prints a heartbeat every 10 s; the scheduler's includes skipped slots, queue depth, expired jobs and overdue slots. In production these feed Grafana, where "no data" is itself an alert. |
+| The monitor itself is down? | Every process prints a heartbeat every 10 s; the scheduler's includes skipped slots, queue depth, expired jobs and overdue slots. Grafana reads these from Loki, and "no data" is itself an alert. |
 
 ---
 
@@ -378,7 +382,8 @@ before I noticed, which is exactly what the `queued` alarm is for.
 | **ECS on Fargate**: a `scheduler` service (2 tiny tasks) and a `worker` service (≥ 2 tasks), both spread over 2 AZs | Long-running, stateless processes. No hosts to patch; rolling deploys send SIGTERM and wait `stopTimeout` (set ≥ 20 s), which the worker handles. Two schedulers are safe without a leader. Workers autoscale on queue depth. Lambda fits poorly: the work is continuous, and 1,000 concurrent sockets is cheap in one container and expensive as invocations. |
 | **Amazon MQ for RabbitMQ**, cluster deployment | The job queue, managed: patching, a three-node cluster across AZs, and the RabbitMQ management UI. Use quorum queues so a node loss does not lose queued jobs. |
 | **RDS for PostgreSQL, Multi-AZ** | The single source of truth for the schedule and failure counts; `SKIP LOCKED` lets schedulers share the work. Multi-AZ gives a synchronous standby and automatic failover. Aurora would also work and fails over faster; plain RDS is cheaper at this size. |
-| **Grafana Cloud** (Loki for logs, Grafana for dashboards and alerts) | Each ECS task ships its stdout to Loki through a Fluent Bit sidecar (ECS FireLens), so the code stays as it is: heartbeat and ALERT lines become dashboards and alert rules with LogQL. Alerts watch the watcher: *scheduled/min* and *checks/min* below ~80% of expected, with **"no data" treated as alerting** (processes dead); *queued* growing or *expired* increasing (workers behind); *skipped* increasing (checks being dropped); *overdue* above 30 s (scheduler behind or down). Grafana pages on-call directly. Because it runs **outside our AWS region**, it also notices when the whole region goes quiet, so no separate dead man's switch is needed. |
+| **Grafana and Loki on ECS**, in the same VPC | The same setup as in `docker-compose.yml`. Each ECS task ships its stdout to Loki through a Fluent Bit sidecar (ECS FireLens) instead of Alloy; Loki keeps the logs in S3. The code stays as it is: heartbeat and ALERT lines become dashboards and alert rules with LogQL, the rules in `monitoring/` unchanged. They watch the watcher: scheduler or worker heartbeats missing for a minute (**"no data" counts as alerting**), the scheduler more than 30 s overdue, more than 1,000 jobs queued. Grafana pages on-call directly (PagerDuty, Slack or similar contact point). |
+| **One thing outside AWS: a dead man's switch** | Grafana in the same region goes down with the region, and then nobody gets paged. So Grafana also sends an always-firing "watchdog" alert every minute to a small external heartbeat service, which pages on-call if those stop arriving. |
 | **Public subnets, no NAT gateway** | Tasks only make outbound requests. With a public IP and a security group that allows no inbound traffic, we avoid the NAT gateway's hourly and per-GB charges, which would otherwise be the largest variable cost. |
 
 ### Failure characteristics
@@ -393,8 +398,8 @@ before I noticed, which is exactly what the `queued` alarm is for.
   not shift). The overdue alarm fires.
 - **Broker node fails**: quorum queues keep the jobs; clients reconnect to another node.
 - **Deploy**: rolling, with graceful drain. No lost checks (verified locally).
-- **Region fails**: everything stops; Grafana Cloud, outside the region, sees the
-  logs stop and alerts.
+- **Region fails**: everything stops, Grafana included; the external dead man's
+  switch notices its watchdog pings stopped and pages on-call.
   Multi-region monitoring is a next step, and doubles as protection against our own
   network being the problem.
 
@@ -407,7 +412,7 @@ before I noticed, which is exactly what the `queued` alarm is for.
 | RDS Postgres Multi-AZ | db.t4g.small + 20 GB gp3 | $50–55 |
 | Amazon MQ for RabbitMQ | cluster of 3 small brokers (a single broker is far cheaper but not HA) | the largest item; price it before committing |
 | Public IPv4 | 4 addresses | $15 |
-| Grafana Cloud | a few GB of logs a month, a handful of alert rules | possibly within the free tier; check current pricing |
+| Grafana + Loki | 2 small Fargate tasks + S3 for the logs | ≈ $20–30 |
 | **Total** | | **≈ $130 plus Amazon MQ** |
 
 The cost to watch is **bytes downloaded**, not compute: 50,000 URLs every 5 minutes

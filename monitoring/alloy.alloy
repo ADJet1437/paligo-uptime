@@ -1,0 +1,39 @@
+// Grafana Alloy: tail every container's stdout through the Docker socket and push
+// it to Loki, labelled with its Compose service (scheduler, worker, ...) and
+// container name. In AWS the same job is done by a Fluent Bit sidecar (FireLens).
+
+discovery.docker "containers" {
+  host = "unix:///var/run/docker.sock"
+  // only this Compose project, not every container on the machine
+  filter {
+    name   = "label"
+    values = ["com.docker.compose.project=paligo-uptime"]
+  }
+}
+
+discovery.relabel "containers" {
+  targets = discovery.docker.containers.targets
+
+  rule {
+    source_labels = ["__meta_docker_container_label_com_docker_compose_service"]
+    target_label  = "service"
+  }
+  rule {
+    source_labels = ["__meta_docker_container_name"]
+    regex         = "/(.*)"
+    target_label  = "container"
+  }
+}
+
+loki.source.docker "containers" {
+  host          = "unix:///var/run/docker.sock"
+  targets       = discovery.docker.containers.targets
+  relabel_rules = discovery.relabel.containers.rules
+  forward_to    = [loki.write.local.receiver]
+}
+
+loki.write "local" {
+  endpoint {
+    url = "http://loki:3100/loki/api/v1/push"
+  }
+}

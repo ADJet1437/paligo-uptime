@@ -1,0 +1,77 @@
+{
+  "uid": "uptime-monitor",
+  "title": "Uptime monitor",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "10s",
+  "time": { "from": "now-30m", "to": "now" },
+  "panels": [
+    {
+      "id": 1,
+      "type": "timeseries",
+      "title": "Checks per second: scheduled vs completed",
+      "gridPos": { "x": 0, "y": 0, "w": 12, "h": 8 },
+      "datasource": { "type": "loki", "uid": "loki" },
+      "targets": [
+        {
+          "refId": "A",
+          "legendFormat": "scheduled",
+          "expr": "sum(rate_counter({service=\"scheduler\"} |= \"HEARTBEAT\" | regexp \"scheduled=(?P<v>[0-9]+)\" | unwrap v [1m]))"
+        },
+        {
+          "refId": "B",
+          "legendFormat": "completed {{container}}",
+          "expr": "sum by (container) (rate_counter({service=\"worker\"} |= \"HEARTBEAT\" | regexp \"checks=(?P<v>[0-9]+)\" | unwrap v [1m]))"
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "type": "timeseries",
+      "title": "Falling behind? (queued jobs, overdue seconds)",
+      "gridPos": { "x": 12, "y": 0, "w": 12, "h": 8 },
+      "datasource": { "type": "loki", "uid": "loki" },
+      "targets": [
+        {
+          "refId": "A",
+          "legendFormat": "queued",
+          "expr": "max(max_over_time({service=\"scheduler\"} |= \"HEARTBEAT\" | regexp \"queued=(?P<v>[0-9]+)\" | unwrap v [1m]))"
+        },
+        {
+          "refId": "B",
+          "legendFormat": "overdue (s)",
+          "expr": "max(max_over_time({service=\"scheduler\"} |= \"HEARTBEAT\" | regexp \"overdue=(?P<v>[0-9.]+)s\" | unwrap v [1m]))"
+        },
+        {
+          "refId": "C",
+          "legendFormat": "skipped (total)",
+          "expr": "max(max_over_time({service=\"scheduler\"} |= \"HEARTBEAT\" | regexp \"skipped=(?P<v>[0-9]+)\" | unwrap v [1m]))"
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "type": "timeseries",
+      "title": "Customer alerts per minute",
+      "gridPos": { "x": 0, "y": 8, "w": 12, "h": 8 },
+      "datasource": { "type": "loki", "uid": "loki" },
+      "targets": [
+        {
+          "refId": "A",
+          "legendFormat": "alerts",
+          "expr": "sum(count_over_time({service=\"worker\"} |= \"ALERT \" [1m]))"
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "type": "logs",
+      "title": "Latest alerts",
+      "gridPos": { "x": 12, "y": 8, "w": 12, "h": 8 },
+      "datasource": { "type": "loki", "uid": "loki" },
+      "targets": [
+        { "refId": "A", "expr": "{service=\"worker\"} |= \"ALERT \"" }
+      ]
+    }
+  ]
+}

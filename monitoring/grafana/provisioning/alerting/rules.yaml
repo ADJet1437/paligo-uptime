@@ -1,0 +1,126 @@
+# Alert rules that watch the monitor itself, built from the heartbeat log lines.
+# "No data" counts as alerting: a monitor that has gone silent must page someone.
+
+apiVersion: 1
+
+groups:
+  - orgId: 1
+    name: uptime-monitor
+    folder: Uptime monitor
+    interval: 1m
+    rules:
+      - uid: scheduler-silent
+        title: Scheduler heartbeat missing
+        condition: C
+        data:
+          - refId: A
+            relativeTimeRange: { from: 300, to: 0 }
+            datasourceUid: loki
+            model:
+              refId: A
+              queryType: instant
+              expr: 'sum(count_over_time({service="scheduler"} |= "HEARTBEAT" [1m]))'
+          - refId: B
+            datasourceUid: __expr__
+            model: { refId: B, type: reduce, expression: A, reducer: last }
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: B
+              conditions:
+                - evaluator: { type: lt, params: [1] }
+        noDataState: Alerting
+        execErrState: Error
+        for: 1m
+        labels: { severity: page }
+        annotations:
+          summary: No scheduler heartbeat for a minute. Nothing is being scheduled.
+
+      - uid: workers-silent
+        title: Worker heartbeats missing
+        condition: C
+        data:
+          - refId: A
+            relativeTimeRange: { from: 300, to: 0 }
+            datasourceUid: loki
+            model:
+              refId: A
+              queryType: instant
+              expr: 'sum(count_over_time({service="worker"} |= "HEARTBEAT" [1m]))'
+          - refId: B
+            datasourceUid: __expr__
+            model: { refId: B, type: reduce, expression: A, reducer: last }
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: B
+              conditions:
+                - evaluator: { type: lt, params: [1] }
+        noDataState: Alerting
+        execErrState: Error
+        for: 1m
+        labels: { severity: page }
+        annotations:
+          summary: No worker heartbeat for a minute. Nothing is being checked.
+
+      - uid: scheduler-overdue
+        title: Scheduler falling behind
+        condition: C
+        data:
+          - refId: A
+            relativeTimeRange: { from: 300, to: 0 }
+            datasourceUid: loki
+            model:
+              refId: A
+              queryType: instant
+              expr: 'max(max_over_time({service="scheduler"} |= "HEARTBEAT" | regexp "overdue=(?P<overdue>[0-9.]+)s" | unwrap overdue [1m]))'
+          - refId: B
+            datasourceUid: __expr__
+            model: { refId: B, type: reduce, expression: A, reducer: last }
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: B
+              conditions:
+                - evaluator: { type: gt, params: [30] }
+        noDataState: OK   # a silent scheduler is caught by scheduler-silent
+        execErrState: Error
+        for: 2m
+        labels: { severity: page }
+        annotations:
+          summary: The oldest due URL is more than 30 s overdue.
+
+      - uid: queue-backlog
+        title: Workers falling behind
+        condition: C
+        data:
+          - refId: A
+            relativeTimeRange: { from: 300, to: 0 }
+            datasourceUid: loki
+            model:
+              refId: A
+              queryType: instant
+              expr: 'max(max_over_time({service="scheduler"} |= "HEARTBEAT" | regexp "queued=(?P<queued>[0-9]+)" | unwrap queued [1m]))'
+          - refId: B
+            datasourceUid: __expr__
+            model: { refId: B, type: reduce, expression: A, reducer: last }
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: B
+              conditions:
+                - evaluator: { type: gt, params: [1000] }
+        noDataState: OK
+        execErrState: Error
+        for: 2m
+        labels: { severity: page }
+        annotations:
+          summary: More than 1,000 jobs are waiting in RabbitMQ.
