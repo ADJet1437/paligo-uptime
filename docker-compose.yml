@@ -1,0 +1,66 @@
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: uptime
+      POSTGRES_PASSWORD: uptime
+      POSTGRES_DB: uptime
+    ports:
+      - "15432:5432"
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "uptime"]
+      interval: 2s
+      retries: 15
+
+  rabbitmq:
+    image: rabbitmq:3.13-management-alpine
+    ports:
+      - "5673:5672"     # AMQP
+      - "15672:15672"   # management UI: http://localhost:15672 (guest / guest)
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "check_port_connectivity"]   # AMQP accepting, not just alive
+      interval: 5s
+      retries: 20
+
+  mock:
+    image: python:3.12-slim
+    command: ["python", "/mock/server.py", "--host", "0.0.0.0", "--port", "8080"]
+    volumes:
+      - ./mock:/mock:ro
+    ports:
+      - "18080:8080"   # host 8080 is often taken
+
+  scheduler:
+    build:
+      context: .
+      target: scheduler
+    environment:
+      DATABASE_URL: postgresql://uptime:uptime@db:5432/uptime
+      RABBITMQ_URL: amqp://guest:guest@rabbitmq:5672/
+      INTERVAL: ${INTERVAL:-300}   # seconds; e.g. INTERVAL=15 docker compose up to watch /flap
+    volumes:
+      - ./targets:/targets:ro
+    depends_on:
+      db:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+
+  worker:
+    build:
+      context: .
+      target: worker
+    environment:
+      DATABASE_URL: postgresql://uptime:uptime@db:5432/uptime
+      RABBITMQ_URL: amqp://guest:guest@rabbitmq:5672/
+      INTERVAL: ${INTERVAL:-300}   # seconds; e.g. INTERVAL=15 docker compose up to watch /flap
+    depends_on:
+      db:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      mock:
+        condition: service_started
+    deploy:
+      replicas: 3
+    stop_grace_period: 20s   # SIGTERM, then up to timeout + 5 s to finish running checks
