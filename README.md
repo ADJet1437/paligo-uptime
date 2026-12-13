@@ -371,29 +371,7 @@ before I noticed, which is exactly what the `queued` alarm is for.
 
 ## AWS deployment
 
-```
-                       ┌────────────────────────── Region ───────────────────────────┐
-                       │ VPC (public subnets, no inbound rules)                      │
-                       │  ┌───────── AZ a ─────────┐     ┌───────── AZ b ─────────┐   │
-                       │  │ ECS service: scheduler │     │ ECS service: scheduler │   │
-                       │  │ ECS service: worker    │     │ ECS service: worker    │   │
- customer sites ◀──────┼──┤   (autoscaled)         │     │   (autoscaled)         ├───┼──▶ customer sites
- (outbound HTTP only)  │  └───────────┬────────────┘     └───────────┬────────────┘   │
-                       │              │ publish / consume            │                │
-                       │  ┌───────────▼──────────────────────────────▼────────────┐   │
-                       │  │ Amazon MQ for RabbitMQ (cluster across AZs)          │   │
-                       │  └──────────────────────────────────────────────────────┘   │
-                       │              │ schedule / record result     │                │
-                       │  ┌───────────▼──────────────────────────────▼────────────┐   │
-                       │  │ RDS Postgres, Multi-AZ (primary a, standby b)        │   │
-                       │  │   targets                                            │   │
-                       │  └──────────────────────────────────────────────────────┘   │
-                       │  CloudWatch Logs ── EMF / metric filters ──▶ metrics        │
-                       │    scheduled/min, checks/min, skipped, queued, expired    │
-                       │  CloudWatch alarms (missing data = breaching) ──▶ SNS ──────┼──▶ on-call
-                       └──────────────────────────────────────────────────────────────┘
-        external heartbeat check (another region or a third-party dead man's switch)
-```
+![AWS deployment](docs/aws-deployment.png)
 
 | Service | Why this one |
 |---|---|
