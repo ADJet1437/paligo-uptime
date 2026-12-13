@@ -11,7 +11,7 @@
     .soft { fill: none; stroke: #1e1e1e; stroke-width: 1.8; stroke-dasharray: 7 6; }
     .line { fill: none; stroke: #1e1e1e; stroke-width: 2.2; stroke-linecap: round; }
     .h { font-size: 28px; }
-    .t { font-size: 23px; }
+    .t { font-size: 24px; }
     .s { font-size: 18px; }
     .c { text-anchor: middle; }
   </style>
@@ -20,10 +20,8 @@
 
   <!-- customer websites, outside AWS -->
   <rect class="box" x="20" y="235" width="205" height="115" rx="18"/>
-  <text class="t c" x="122" y="283">Customer</text>
-  <text class="t c" x="122" y="312">websites</text>
-  <text class="s c" x="122" y="337">(mock in tests)</text>
-  <text class="s c" x="122" y="382">HTTP GET, ≤ 10 s</text>
+  <text class="t c" x="122" y="287">Customer</text>
+  <text class="t c" x="122" y="317">websites</text>
 
   <!-- region -->
   <rect class="group" x="250" y="40" width="470" height="760" rx="30"/>
@@ -31,28 +29,23 @@
 
   <!-- VPC -->
   <rect class="group" x="280" y="100" width="420" height="670" rx="24"/>
-  <text class="s" x="305" y="133">VPC · public subnets, no inbound rules</text>
+  <text class="s" x="305" y="133">VPC</text>
 
   <!-- availability zone -->
   <rect class="soft" x="305" y="150" width="365" height="270" rx="20"/>
   <text class="s" x="325" y="180">Availability Zone</text>
   <rect class="box" x="325" y="200" width="155" height="190" rx="16"/>
-  <text class="t c" x="402" y="262">Workers</text>
-  <text class="s c" x="402" y="295">ECS Fargate</text>
-  <text class="s c" x="402" y="320">autoscaled on</text>
-  <text class="s c" x="402" y="343">queue depth</text>
+  <text class="t c" x="402" y="303">Workers</text>
   <rect class="box" x="495" y="200" width="155" height="190" rx="16"/>
-  <text class="t c" x="572" y="262">Scheduler</text>
-  <text class="s c" x="572" y="295">ECS Fargate</text>
-  <text class="s c" x="572" y="320">1 task</text>
+  <text class="t c" x="572" y="303">Scheduler</text>
 
   <!-- workers -> customer websites -->
   <path class="line" d="M325,295 L229,295" marker-end="url(#arrow)"/>
+  <text class="s c" x="122" y="382">check</text>
 
   <!-- Amazon MQ -->
   <rect class="box" x="370" y="485" width="300" height="90" rx="18"/>
-  <text class="t c" x="520" y="522">Amazon MQ</text>
-  <text class="s c" x="520" y="552">RabbitMQ · queue "checks"</text>
+  <text class="t c" x="520" y="538">Amazon MQ</text>
 
   <!-- scheduler -> MQ (publish), MQ -> workers (deliver) -->
   <path class="line" d="M572,392 L572,482" marker-end="url(#arrow)"/>
@@ -62,27 +55,20 @@
 
   <!-- RDS -->
   <rect class="box" x="305" y="630" width="365" height="100" rx="18"/>
-  <text class="t c" x="487" y="672">RDS for PostgreSQL</text>
-  <text class="s c" x="487" y="702">table "targets"</text>
+  <text class="t c" x="487" y="688">RDS for PostgreSQL</text>
 
   <!-- tasks -> RDS -->
   <path class="line" d="M335,422 L335,627" marker-end="url(#arrow)"/>
-  <text class="s" x="345" y="612">claim due URLs · record results</text>
+  <text class="s" x="345" y="612">read / write</text>
 
   <!-- monitoring, outside AWS -->
-  <rect class="box" x="790" y="150" width="320" height="235" rx="16"/>
-  <text class="t c" x="950" y="188">Grafana Cloud</text>
-  <text class="s c" x="950" y="215">outside AWS</text>
-  <text class="s c" x="950" y="250">Loki: logs from every task</text>
-  <text class="s c" x="950" y="280">dashboards: scheduled/min,</text>
-  <text class="s c" x="950" y="305">checks/min, skipped, queued,</text>
-  <text class="s c" x="950" y="330">expired, overdue, ALERT lines</text>
-  <text class="s c" x="950" y="362">alerts: no data = alerting</text>
+  <rect class="box" x="790" y="185" width="320" height="90" rx="16"/>
+  <text class="t c" x="950" y="238">Grafana Cloud</text>
   <path class="line" d="M672,230 L787,230" marker-end="url(#arrow)"/>
   <text class="s c" x="755" y="214">logs</text>
 
   <rect class="box" x="790" y="545" width="320" height="80" rx="16"/>
   <text class="t c" x="950" y="593">On-call</text>
-  <path class="line" d="M950,387 L950,542" marker-end="url(#arrow)"/>
-  <text class="s" x="960" y="470">alert</text>
+  <path class="line" d="M950,277 L950,542" marker-end="url(#arrow)"/>
+  <text class="s" x="960" y="415">alert</text>
 </svg>
