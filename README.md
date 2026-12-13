@@ -74,7 +74,7 @@ Every second, the scheduler:
 | Property | Value | Why |
 |---|---|---|
 | Durable queue, persistent messages | yes | Queued checks survive a broker restart |
-| `x-message-ttl` | 60 s | A check that waits too long is skipped, not run late |
+| `x-message-ttl` | 60 s | A job that waits in the queue too long is skipped, not run late |
 | Dead-letter queue | `checks.expired` | Expired checks stay visible (capped at 100,000) |
 | Consumer `prefetch` | 1000 per worker | A worker never holds more jobs than it can run at once |
 
@@ -136,7 +136,7 @@ The brief is short on purpose. These are the gaps I filled, and the choice for e
 | "Once every five minutes" when we fall behind? | Skip the late check rather than catch up. Two checks of the same URL seconds apart tell us nothing new. |
 | Many instances: who checks what? | Any worker can check any URL; each job is handed to exactly one worker by a row lock. |
 | A worker dies? | The others carry on with no rebalancing. Jobs it had taken but not finished are lost once (see trade-offs). |
-| The monitor itself is down? | Every process prints a heartbeat every 10 s; the scheduler's includes queue depth, expired jobs and overdue slots. In AWS these become metrics with "missing data = alarm". |
+| The monitor itself is down? | Every process prints a heartbeat every 10 s; the scheduler's includes skipped slots, queue depth, expired jobs and overdue slots. In AWS these become metrics with "missing data = alarm". |
 
 ---
 
@@ -192,7 +192,9 @@ next_due = start + crc32(url) mod 300 s        fixed offset, spreads 50k checks 
 
    then publish one persistent message `{url, due}` per row to RabbitMQ, wait for the
    publisher confirms, and only then commit. `next_due` advances from the **slot**,
-   not from `now()`, so lateness never accumulates into drift. `SKIP LOCKED` lets two
+   not from `now()`, so lateness never accumulates into drift. A slot that is already
+   more than 60 s late (after a pause or an outage) is skipped and counted as
+   `skipped`, not published. `SKIP LOCKED` lets two
    schedulers run without a leader.
 
    | Crash or failure | Result |
@@ -201,8 +203,8 @@ next_due = start + crc32(url) mod 300 s        fixed offset, spreads 50k checks 
    | Crash after confirms, before commit | Slots are published again on restart. The duplicate job's result is rejected by step 4. |
 
 2. **Deliver**: RabbitMQ pushes jobs to workers, at most `prefetch` = 1000 unacked
-   per worker. A job still queued after 60 s expires into `checks.expired` instead
-   of being checked late.
+   per worker. A job still queued 60 s after it was published expires into
+   `checks.expired` instead of being checked late.
 
 3. **Check**: the worker waits for a free slot, **acks the message as the check
    starts**, then sends one GET with a 10 s total deadline and no retries. Crash
@@ -239,7 +241,7 @@ next_due = start + crc32(url) mod 300 s        fixed offset, spreads 50k checks 
 | Considered: SQS instead of RabbitMQ | Fully managed, no broker to run. | No push delivery, max 15-minute delay, standard queues deliver at least once. RabbitMQ's ack and TTL control fit the at-most-once-per-slot goal better. |
 | Rejected: static sharding (`crc32(url) % N == i`) | Needs no infrastructure at all. | A dead instance's shard goes unchecked until it returns; N is fixed. |
 | **At most once on a worker crash** | Jobs not yet started are redelivered; running checks are lost once; the next slot is scheduled as normal. No leases, renewals or reclaim logic. | A crash costs ≤ one check for the URLs that worker was checking (a few hundred), visible as one ~600 s interval. Alerting is delayed by at most one interval for those URLs. |
-| **Skip, don't catch up** (60 s message TTL) | A late job expires into `checks.expired`; catching up would check the same URL twice in quick succession. | A long pause shows up as expired jobs rather than a burst. |
+| **Skip, don't catch up** (60 s) | The scheduler skips slots already more than 60 s late, and RabbitMQ expires jobs that wait more than 60 s. Catching up would check the same URL twice in quick succession. Found the hard way: the laptop slept for five minutes mid-run, and because the queue's TTL counts from *publish* time, ~42,000 stale slots published on wake were all checked late, each just before that URL's next on-time check. | A check up to 60 s late still runs, so after a hiccup one interval can be as short as 240 s. A long pause shows up as `skipped` rather than as a burst. |
 | **Fixed per-URL offset** from `crc32(url)` | Smooth ~167 checks/s instead of 50,000 at second 0; stable across restarts and processes. | — |
 | **`INTERVAL > TIMEOUT + 1 s` enforced at start-up** | A check must finish before its URL's next slot starts, so two checks of one URL never overlap. Found by running with a 10 s interval, where `/timeout` checks overlapped their own next slot. | — |
 | **Go, one goroutine per check, ≤ 1000 per worker** | Little's law: 167/s × 2 s mean ≈ 340 in flight, 1,700 if everything hung. Goroutines make that cheap; one worker carries the whole load, more are for availability. A buffered channel caps concurrency; `net/http` with a raised idle-connection limit (Go keeps only 2 per host by default) reuses connections. | — |
@@ -255,9 +257,10 @@ next_due = start + crc32(url) mod 300 s        fixed offset, spreads 50k checks 
 | Worker crashes (SIGKILL, OOM, host loss) | RabbitMQ redelivers its unstarted jobs to other workers; its running checks are lost once. | Not yet with RabbitMQ |
 | Worker added | RabbitMQ starts delivering to it immediately. No rebalancing. | Not yet with RabbitMQ |
 | Worker stalls for minutes, then resumes | Results older than one already recorded are rejected (`last_due`); unstarted jobs stay unacked and are redelivered if the connection drops. | No |
-| Scheduler crashes | Workers drain the jobs already queued, then go idle. `overdue` grows and the scheduler's heartbeat stops: both are alarms. On restart it publishes everything due; jobs for old slots expire after 60 s, and the timetable continues where it was (it does not shift). Running two schedulers removes the gap. | No |
+| Scheduler crashes | Workers drain the jobs already queued, then go idle. `overdue` grows and the scheduler's heartbeat stops: both are alarms. On restart, slots more than 60 s late are skipped (`skipped`), and the timetable continues where it was (it does not shift). Running two schedulers removes the gap. | No |
 | Postgres unavailable | The scheduler stops publishing; workers check what is queued but cannot record results. Everything retries every second. Consistency over availability: no process acts on a schedule it cannot see. Heartbeats show it. | No |
-| RabbitMQ unavailable | Publishing fails, so the scheduler's transactions roll back and slots stay due; workers reconnect automatically. When the broker returns, slots older than 60 s expire and the schedule resumes on time. | No |
+| RabbitMQ unavailable | Publishing fails, so the scheduler's transactions roll back and slots stay due; the scheduler reconnects by itself. Workers exit and are restarted by the orchestrator (ECS, or Compose's restart policy). When the broker returns, slots more than 60 s late are skipped and the schedule resumes on time. | No |
+| Everything paused (host sleep, VM freeze) | On resume, slots more than 60 s late are skipped and counted; the rest run on time. No burst of late checks. | Yes: an accidental 5-minute laptop sleep (before the fix) and a deliberate `docker compose pause` |
 | All targets fail at once (our own network) | Every URL alerts at its third failure: an alert storm. Not handled, see next steps. | No |
 
 ---
@@ -288,7 +291,7 @@ next_due = start + crc32(url) mod 300 s        fixed offset, spreads 50k checks 
                        │  │   targets                                            │   │
                        │  └──────────────────────────────────────────────────────┘   │
                        │  CloudWatch Logs ── EMF / metric filters ──▶ metrics        │
-                       │    scheduled/min, checks/min, queued, expired, overdue    │
+                       │    scheduled/min, checks/min, skipped, queued, expired    │
                        │  CloudWatch alarms (missing data = breaching) ──▶ SNS ──────┼──▶ on-call
                        └──────────────────────────────────────────────────────────────┘
         external heartbeat check (another region or a third-party dead man's switch)
@@ -299,7 +302,7 @@ next_due = start + crc32(url) mod 300 s        fixed offset, spreads 50k checks 
 | **ECS on Fargate**: a `scheduler` service (2 tiny tasks) and a `worker` service (≥ 2 tasks), both spread over 2 AZs | Long-running, stateless processes. No hosts to patch; rolling deploys send SIGTERM and wait `stopTimeout` (set ≥ 20 s), which the worker handles. Two schedulers are safe without a leader. Workers autoscale on queue depth. Lambda fits poorly: the work is continuous, and 1,000 concurrent sockets is cheap in one container and expensive as invocations. |
 | **Amazon MQ for RabbitMQ**, cluster deployment | The job queue, managed: patching, a three-node cluster across AZs, and the RabbitMQ management UI. Use quorum queues so a node loss does not lose queued jobs. |
 | **RDS for PostgreSQL, Multi-AZ** | The single source of truth for the schedule and failure counts; `SKIP LOCKED` lets schedulers share the work. Multi-AZ gives a synchronous standby and automatic failover. Aurora would also work and fails over faster; plain RDS is cheaper at this size. |
-| **CloudWatch Logs + metrics + alarms, SNS** | Alerts are log lines today, so they land in Logs for free. Heartbeat fields become metrics (embedded metric format). Alarms watch the watcher: *scheduled/min* and *checks/min* below ~80% of expected with **missing data treated as breaching** (processes dead), *queued* growing or *expired* increasing (workers behind), *overdue* above 30 s (scheduler behind or down). |
+| **CloudWatch Logs + metrics + alarms, SNS** | Alerts are log lines today, so they land in Logs for free. Heartbeat fields become metrics (embedded metric format). Alarms watch the watcher: *scheduled/min* and *checks/min* below ~80% of expected with **missing data treated as breaching** (processes dead), *queued* growing or *expired* increasing (workers behind), *skipped* increasing (checks being dropped), *overdue* above 30 s (scheduler behind or down). |
 | **External dead man's switch** | A CloudWatch alarm in the same region cannot report the region being down. A tiny check from outside (another region, or a third-party heartbeat service) closes that loop. |
 | **Public subnets, no NAT gateway** | Tasks only make outbound requests. With a public IP and a security group that allows no inbound traffic, we avoid the NAT gateway's hourly and per-GB charges, which would otherwise be the largest variable cost. |
 
@@ -311,7 +314,7 @@ next_due = start + crc32(url) mod 300 s        fixed offset, spreads 50k checks 
 - **Scheduler task dies**: the second scheduler carries on alone; nothing is lost.
 - **AZ fails**: tasks in the other AZ continue; if the RDS primary was in that AZ,
   failover takes roughly one to two minutes. During failover no checks run; slots
-  older than 60 s expire in the queue, then the schedule resumes on time (it does
+  more than 60 s late are skipped, then the schedule resumes on time (it does
   not shift). The overdue alarm fires.
 - **Broker node fails**: quorum queues keep the jobs; clients reconnect to another node.
 - **Deploy**: rolling, with graceful drain. No lost checks (verified locally).

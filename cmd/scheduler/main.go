@@ -27,7 +27,8 @@ import (
 	"github.com/ADJet1437/paligo-uptime/internal/uptime"
 )
 
-// Pick due URLs and push their next_due forward one slot. Returns each URL's slot.
+// Pick due URLs and push their next_due forward one slot. Returns each URL's slot,
+// and whether that slot is already older than Stale (after a pause or an outage).
 // next_due moves from the slot, not from now(), so lateness never adds up to drift.
 const claimSQL = `
 WITH due AS (
@@ -41,7 +42,9 @@ UPDATE targets t
 SET next_due = t.next_due + make_interval(secs => $1)
 FROM due
 WHERE t.url = due.url
-RETURNING t.url, t.next_due - make_interval(secs => $1) AS due`
+RETURNING t.url,
+          t.next_due - make_interval(secs => $1) AS due,
+          t.next_due - make_interval(secs => $1) < now() - make_interval(secs => $2) AS late`
 
 // Add URLs that are not in the table yet, each at its fixed offset in the interval.
 const loadSQL = `
@@ -89,8 +92,8 @@ func main() {
 
 	var current atomic.Pointer[amqp.Connection]
 	current.Store(conn)
-	var scheduled atomic.Int64
-	go heartbeat(ctx, pool, &current, &scheduled)
+	var scheduled, skipped atomic.Int64
+	go heartbeat(ctx, pool, &current, &scheduled, &skipped)
 
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
@@ -101,7 +104,7 @@ func main() {
 			return
 		case <-ticker.C:
 		}
-		n, err := scheduleOnce(ctx, pool, ch)
+		published, late, err := scheduleOnce(ctx, pool, ch)
 		if err != nil {
 			uptime.Log("scheduler", "ERROR %v", err) // DB or broker blip: try again next second
 			if ch.IsClosed() {
@@ -114,52 +117,70 @@ func main() {
 			}
 			continue
 		}
-		scheduled.Add(int64(n))
+		scheduled.Add(int64(published))
+		skipped.Add(int64(late))
 	}
 }
 
-// scheduleOnce claims due slots and publishes them, then commits.
+// claimed is one row returned by claimSQL.
+type claimed struct {
+	URL  string
+	Due  time.Time
+	Late bool
+}
+
+// scheduleOnce claims due slots and publishes them, then commits. It returns how
+// many it published and how many it skipped.
+//
+// A slot already older than Stale is skipped, not published: the queue's TTL
+// counts from publish time, so after a pause (we saw a laptop sleep for five
+// minutes) old slots would otherwise all be checked late, a burst of catch-up
+// checks just before each URL's next on-time check.
 //
 // Publishing happens inside the transaction and waits for RabbitMQ's confirms.
 // If publishing fails, the transaction rolls back and the slots are retried next
 // second: nothing is lost. If we crash after publishing but before committing,
 // the slots are published again; the worker records each slot only once.
-func scheduleOnce(ctx context.Context, pool *pgxpool.Pool, ch *amqp.Channel) (int, error) {
+func scheduleOnce(ctx context.Context, pool *pgxpool.Pool, ch *amqp.Channel) (published, skipped int, err error) {
 	tx, err := pool.Begin(ctx)
 	if err != nil {
-		return 0, err
+		return 0, 0, err
 	}
 	defer tx.Rollback(ctx) // no-op after Commit
 
-	rows, err := tx.Query(ctx, claimSQL, uptime.Interval.Seconds())
+	rows, err := tx.Query(ctx, claimSQL, uptime.Interval.Seconds(), uptime.Stale.Seconds())
 	if err != nil {
-		return 0, err
+		return 0, 0, err
 	}
-	jobs, err := pgx.CollectRows(rows, pgx.RowToStructByPos[uptime.Job])
+	slots, err := pgx.CollectRows(rows, pgx.RowToStructByPos[claimed])
 	if err != nil {
-		return 0, err
+		return 0, 0, err
 	}
 
-	confirms := make([]*amqp.DeferredConfirmation, 0, len(jobs))
-	for _, job := range jobs {
-		body, _ := json.Marshal(job)
+	confirms := make([]*amqp.DeferredConfirmation, 0, len(slots))
+	for _, slot := range slots {
+		if slot.Late {
+			skipped++
+			continue
+		}
+		body, _ := json.Marshal(uptime.Job{URL: slot.URL, Due: slot.Due})
 		confirm, err := ch.PublishWithDeferredConfirmWithContext(ctx, "", uptime.QueueName, false, false,
 			amqp.Publishing{ContentType: "application/json", DeliveryMode: amqp.Persistent, Body: body})
 		if err != nil {
-			return 0, err
+			return 0, 0, err
 		}
 		confirms = append(confirms, confirm)
 	}
 	for _, confirm := range confirms {
 		acked, err := confirm.WaitContext(ctx)
 		if err != nil {
-			return 0, err
+			return 0, 0, err
 		}
 		if !acked {
-			return 0, errors.New("RabbitMQ rejected a publish")
+			return 0, 0, errors.New("RabbitMQ rejected a publish")
 		}
 	}
-	return len(jobs), tx.Commit(ctx)
+	return len(confirms), skipped, tx.Commit(ctx)
 }
 
 // load adds URLs that are not in the table yet. Each gets a fixed offset within
@@ -176,10 +197,10 @@ func load(ctx context.Context, pool *pgxpool.Pool, urls []string) error {
 }
 
 // heartbeat logs system-wide health every 10 s. If these lines stop, nothing is
-// being scheduled. `queued` growing means the workers cannot keep up; `expired`
-// growing means checks are being skipped; `overdue` growing means the scheduler
-// cannot keep up.
-func heartbeat(ctx context.Context, pool *pgxpool.Pool, conn *atomic.Pointer[amqp.Connection], scheduled *atomic.Int64) {
+// being scheduled. `queued` growing means the workers cannot keep up; `skipped`
+// and `expired` growing mean checks are being dropped for lateness; `overdue`
+// growing means the scheduler cannot keep up.
+func heartbeat(ctx context.Context, pool *pgxpool.Pool, conn *atomic.Pointer[amqp.Connection], scheduled, skipped *atomic.Int64) {
 	ticker := time.NewTicker(10 * time.Second)
 	defer ticker.Stop()
 	for {
@@ -197,8 +218,8 @@ func heartbeat(ctx context.Context, pool *pgxpool.Pool, conn *atomic.Pointer[amq
 			uptime.Log("scheduler", "HEARTBEAT unavailable: %v", err)
 			continue
 		}
-		uptime.Log("scheduler", "HEARTBEAT scheduled=%d queued=%d expired=%d overdue=%.1fs",
-			scheduled.Load(), queued, expired, overdue)
+		uptime.Log("scheduler", "HEARTBEAT scheduled=%d skipped=%d queued=%d expired=%d overdue=%.1fs",
+			scheduled.Load(), skipped.Load(), queued, expired, overdue)
 	}
 }
 
