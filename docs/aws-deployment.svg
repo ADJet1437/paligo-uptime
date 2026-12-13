@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1140" height="830" viewBox="0 0 1140 830">
+<svg xmlns="http://www.w3.org/2000/svg" width="1330" height="830" viewBox="0 0 1330 830">
   <defs>
     <marker id="arrow" viewBox="0 0 12 12" refX="10" refY="6" markerWidth="12" markerHeight="12" orient="auto-start-reverse">
       <path d="M1,1 L10,6 L1,11" fill="none" stroke="#1e1e1e" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
@@ -16,19 +16,20 @@
     .c { text-anchor: middle; }
   </style>
 
-  <rect width="1140" height="830" fill="#faf8f4"/>
+  <rect width="1330" height="830" fill="#faf8f4"/>
 
   <!-- customer websites, outside AWS -->
   <rect class="box" x="20" y="235" width="205" height="115" rx="18"/>
   <text class="t c" x="122" y="287">Customer</text>
   <text class="t c" x="122" y="317">websites</text>
+  <text class="s c" x="122" y="382">check</text>
 
   <!-- region -->
-  <rect class="group" x="250" y="40" width="470" height="760" rx="30"/>
+  <rect class="group" x="250" y="40" width="780" height="760" rx="30"/>
   <text class="h" x="280" y="82">AWS Region</text>
 
   <!-- VPC -->
-  <rect class="group" x="280" y="100" width="420" height="670" rx="24"/>
+  <rect class="group" x="280" y="100" width="720" height="670" rx="24"/>
   <text class="s" x="305" y="133">VPC</text>
 
   <!-- availability zone -->
@@ -41,7 +42,6 @@
 
   <!-- workers -> customer websites -->
   <path class="line" d="M325,295 L229,295" marker-end="url(#arrow)"/>
-  <text class="s c" x="122" y="382">check</text>
 
   <!-- Amazon MQ -->
   <rect class="box" x="370" y="485" width="300" height="90" rx="18"/>
@@ -61,14 +61,21 @@
   <path class="line" d="M335,422 L335,627" marker-end="url(#arrow)"/>
   <text class="s" x="345" y="612">read / write</text>
 
-  <!-- monitoring, outside AWS -->
-  <rect class="box" x="790" y="185" width="320" height="90" rx="16"/>
-  <text class="t c" x="950" y="238">Grafana Cloud</text>
-  <path class="line" d="M672,230 L787,230" marker-end="url(#arrow)"/>
-  <text class="s c" x="755" y="214">logs</text>
+  <!-- monitoring, in the VPC -->
+  <rect class="box" x="760" y="185" width="215" height="90" rx="16"/>
+  <text class="t c" x="867" y="238">Loki</text>
+  <path class="line" d="M672,230 L757,230" marker-end="url(#arrow)"/>
+  <text class="s c" x="714" y="214">logs</text>
 
-  <rect class="box" x="790" y="545" width="320" height="80" rx="16"/>
-  <text class="t c" x="950" y="593">On-call</text>
-  <path class="line" d="M950,277 L950,542" marker-end="url(#arrow)"/>
-  <text class="s" x="960" y="415">alert</text>
+  <rect class="box" x="760" y="345" width="215" height="100" rx="16"/>
+  <text class="t c" x="867" y="388">Grafana</text>
+  <text class="t c" x="867" y="418">alert rules</text>
+  <path class="line" d="M867,343 L867,278" marker-end="url(#arrow)"/>
+  <text class="s" x="877" y="318">query</text>
+
+  <!-- on-call, outside AWS -->
+  <rect class="box" x="1070" y="350" width="235" height="90" rx="16"/>
+  <text class="t c" x="1187" y="403">On-call</text>
+  <path class="line" d="M977,395 L1067,395" marker-end="url(#arrow)"/>
+  <text class="s c" x="1003" y="379">alert</text>
 </svg>
