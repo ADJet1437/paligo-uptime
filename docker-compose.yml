@@ -20,7 +20,10 @@ services:
       - "5673:5672"     # AMQP
       - "15672:15672"   # management UI: http://localhost:15672 (guest / guest)
     healthcheck:
-      test: ["CMD", "rabbitmq-diagnostics", "-q", "check_port_connectivity"]   # AMQP accepting, not just alive
+      # Just "is AMQP accepting connections". Not rabbitmq-diagnostics: it runs as root
+      # with HOME=/var/lib/rabbitmq, and if it runs before the broker has created its
+      # Erlang cookie it creates a root-only one, and the broker then fails to start.
+      test: ["CMD-SHELL", "nc -z localhost 5672"]
       interval: 5s
       retries: 20
 
