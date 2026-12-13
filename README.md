@@ -54,7 +54,35 @@ Every second, the scheduler:
 2. Moves `next_due` forward by exactly 300 s from the old slot.
 3. Publishes a job to RabbitMQ.
 
-#### Data model
+The old system scheduled passes over the list.
+This one schedules each URL.
+
+### How the worker works
+
+RabbitMQ pushes jobs to the workers.
+Each worker runs up to 1,000 checks at once.
+Run as many workers as you like.
+
+For each job, the worker:
+
+1. Waits for a free slot.
+2. Acks the job, so RabbitMQ will not hand it out again.
+3. Sends one GET to the URL, with a 10 s limit. No retries.
+4. Writes the result to Postgres and gets the new failure count back.
+5. Alerts if the count is exactly 3.
+
+A 2xx or 3xx response is up.
+A 4xx or 5xx, a timeout or a connection error is down.
+A success resets the count to 0.
+
+If a worker crashes before step 2, RabbitMQ gives the job to another worker.
+If it crashes after, that one check is lost.
+A website is never checked twice for the same slot.
+
+On shutdown, a worker finishes its running checks.
+Jobs it has not started go back to RabbitMQ.
+
+### Data model
 
 **Postgres: `targets`**, one row per URL.
 
@@ -77,9 +105,6 @@ Every second, the scheduler:
 | `x-message-ttl` | 60 s | A job that waits in the queue too long is skipped, not run late |
 | Dead-letter queue | `checks.expired` | Expired checks stay visible (capped at 100,000) |
 | Consumer `prefetch` | 1000 per worker | A worker never holds more jobs than it can run at once |
-
-The old system scheduled passes over the list.
-This one schedules each URL.
 
 ### Repository
 
