@@ -57,6 +57,32 @@ Every second, the scheduler:
 2. Moves `next_due` forward by exactly 300 s from the old slot.
 3. Publishes a job to RabbitMQ.
 
+#### The algorithm (the core of the design)
+
+```text
+1. On start: give each URL a fixed phase in the 5-minute cycle
+
+   offset(url) = crc32(url) mod 300 s       // 0–299.999 s, never changes
+   next_due    = start_time + offset(url)
+
+2. Every second, in one database transaction
+
+   due_slots = all URLs with next_due <= now     // via the next_due index: a priority queue
+   for each slot:
+       next_due = slot.due + 300 s               // from the slot, not from now: no drift
+       if slot.due < now - 60 s:
+           skipped++                             // too late: skip it, don't catch up
+       else:
+           publish(url, slot.due) to RabbitMQ
+   wait for RabbitMQ's confirms, then commit
+
+3. With several schedulers running
+
+   SELECT ... WHERE next_due <= now() FOR UPDATE SKIP LOCKED
+   // rows another scheduler has locked are skipped,
+   // so each slot is taken by exactly one scheduler
+```
+
 The old system scheduled passes over the list.
 This one schedules each URL.
 
