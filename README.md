@@ -253,9 +253,9 @@ next_due = start + crc32(url) mod 300 s        fixed offset, spreads 50k checks 
 
 | Event | What happens | Verified |
 |---|---|---|
-| Worker stopped (deploy, scale-in, SIGTERM) | Stops consuming, hands unstarted jobs back to RabbitMQ, finishes running checks (≤ timeout + 5 s), exits. No check is lost. | Yes (host test) |
-| Worker crashes (SIGKILL, OOM, host loss) | RabbitMQ redelivers its unstarted jobs to other workers; its running checks are lost once. | Not yet with RabbitMQ |
-| Worker added | RabbitMQ starts delivering to it immediately. No rebalancing. | Not yet with RabbitMQ |
+| Worker stopped (deploy, scale-in, SIGTERM) | Stops consuming, hands unstarted jobs back to RabbitMQ, finishes running checks (≤ timeout + 5 s), exits. No check is lost. | Yes: finished 120 running checks in 10 s |
+| Worker crashes (SIGKILL, OOM, host loss) | RabbitMQ redelivers its unstarted jobs to other workers; its running checks are lost once. | Yes: `interval_s.max` = 600 s, exactly one missed slot |
+| Worker added | RabbitMQ starts delivering to it immediately. No rebalancing. | Yes: ~400 checks in its first 10 s, an even share within a minute |
 | Worker stalls for minutes, then resumes | Results older than one already recorded are rejected (`last_due`); unstarted jobs stay unacked and are redelivered if the connection drops. | No |
 | Scheduler crashes | Workers drain the jobs already queued, then go idle. `overdue` grows and the scheduler's heartbeat stops: both are alarms. On restart, slots more than 60 s late are skipped (`skipped`), and the timetable continues where it was (it does not shift). Running two schedulers removes the gap. | No |
 | Postgres unavailable | The scheduler stops publishing; workers check what is queued but cannot record results. Everything retries every second. Consistency over availability: no process acts on a schedule it cannot see. Heartbeats show it. | No |
@@ -267,7 +267,72 @@ next_due = start + crc32(url) mod 300 s        fixed offset, spreads 50k checks 
 
 ## Results
 
-<!-- RESULTS -->
+One run of the full stack in Docker Compose: 50,000 URLs, the mock server's random
+mix (25% failures), the default 300 s interval, one scheduler and three workers. It ran
+for 23 minutes (about 4.6 cycles). Part-way through, one worker was stopped gracefully,
+another was killed, and both were then started again:
+
+| Time (UTC) | Event |
+|---|---|
+| 17:42:50 | Scheduler and 3 workers start |
+| 17:53:29 | `docker stop worker-1`: finishes its 120 running checks, exits at 17:53:39 |
+| 17:55:39 | `docker kill worker-2`: crash, no shutdown |
+| 17:56:39 | Both workers started again; each takes ~400 checks in its first 10 s |
+| 18:05:40 | `/_stats` collected |
+
+`/_stats` at the end:
+
+```json
+{
+    "uptime_s": 1381.0,
+    "requests": 228058,
+    "distinct_targets": 50000,
+    "targets_checked_once_only": 0,
+    "outcomes": {
+        "slow_200": 34451,
+        "fast_200": 136355,
+        "error_500": 34288,
+        "hang": 22964
+    },
+    "interval_s": {
+        "min": 244.347,
+        "max": 599.985,
+        "mean": 299.961,
+        "targets_measured": 50000
+    }
+}
+```
+
+What the numbers say:
+
+- **Nothing skipped.** All 50,000 URLs were checked, every one more than once.
+- **No drift.** The mean interval is 299.96 s over 228,058 checks.
+- **The crash cost one check, as designed.** `max` = 599.985 s is exactly two intervals:
+  the URLs the killed worker was checking missed one slot, then carried on. The
+  graceful stop cost nothing.
+- **The system never fell behind.** Across all scheduler and worker heartbeats:
+  `skipped` 0, `queued` 0, `expired` 0, `duplicates` 0, `overdue` at most 1.1 s,
+  at most 189 checks running per worker (of 1,000).
+- **Alerts fire at the expected rate.** 1,775 alerts. With 25% random failures,
+  three in a row happens with probability 1/64, which predicts about 1,700 for this
+  many checks.
+
+**Not yet explained: `min` = 244 s.** It was already 246 s ten minutes in, before
+any worker was stopped or killed. Our side cannot have caused it: the scheduler only
+publishes a slot once it is due, the heartbeats show nothing queued and nothing more
+than 1.1 s late, and no slot was recorded twice. So for some URL the mock recorded the
+*earlier* of two requests about 55 s late. The same ~55 s shortfall appeared with a
+completely different client (an earlier Python version of this service) whenever the
+mock ran inside Docker, and never when it ran directly on the host (`min` ≈ 298–299 s
+there). My guess is the mock's small listen backlog under Docker networking delaying
+a connection, but I have not confirmed it. Next step: log every arrival per URL in a
+copy of the mock to find which requests and when.
+
+**An unplanned test.** An earlier run was interrupted when the laptop went to sleep
+for five minutes. Everything froze; on wake, `overdue` showed 242 s, and the stale
+slots were all checked late in a burst, giving intervals as short as 6 s. That is
+how the "skip slots more than 60 s late" rule came about; a deliberate
+`docker compose pause` afterwards confirmed that late slots are now skipped instead.
 
 ---
 
